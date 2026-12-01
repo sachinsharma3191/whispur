@@ -10,6 +10,8 @@ make all
 
 Whispur targets macOS 14+ and uses XcodeGen to keep the Xcode project reproducible.
 
+Releases are built with Xcode 26. Xcode 16 also builds the app, without Apple's SpeechAnalyzer (it needs the macOS 26 SDK): the Apple provider then uses SFSpeechRecognizer on every macOS version.
+
 ## Before Opening a Pull Request
 
 1. Make the smallest coherent change you can.

@@ -25,6 +25,9 @@ struct AppleSTT: STTProvider {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
+        // SpeechAnalyzer needs the macOS 26 SDK (Swift 6.2, Xcode 26). Older
+        // toolchains build without it and always use SFSpeechRecognizer.
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             if let text = try await AppleSpeechAnalyzerEngine.transcribe(
                 fileURL: fileURL,
@@ -34,6 +37,7 @@ struct AppleSTT: STTProvider {
                 return text
             }
         }
+        #endif
 
         return try await Self.transcribeWithLegacyRecognizer(
             fileURL: fileURL,
@@ -148,6 +152,7 @@ enum AppleSpeechEngineChoice {
 
 // MARK: - SpeechAnalyzer
 
+#if compiler(>=6.2)
 @available(macOS 26.0, *)
 enum AppleSpeechAnalyzerEngine {
     /// Returns `nil` when this recording should use the legacy recognizer
@@ -260,6 +265,7 @@ enum AppleSpeechAnalyzerEngine {
         return installed
     }
 }
+#endif
 
 /// Resumes a continuation with the first value offered and ignores the rest.
 private final class ResumeOnce<Value>: @unchecked Sendable {
