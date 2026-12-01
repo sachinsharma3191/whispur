@@ -24,8 +24,7 @@ enum TextInjector {
         }
 
         // Write text to clipboard
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        write(text, to: pasteboard, isTemporary: savedItems != nil)
         let pasteChangeCount = pasteboard.changeCount
 
         // Brief wait for app focus to return. 15ms is enough on modern
@@ -62,6 +61,19 @@ enum TextInjector {
                 logger.info("Clipboard changed during paste — skipping restore to preserve new contents")
             }
         }
+    }
+
+    /// The nspasteboard.org marker for content that is on the clipboard only
+    /// for a moment. Clipboard managers that follow it don't record the item.
+    static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+
+    /// Puts `text` on `pasteboard`. A temporary write, one the previous
+    /// contents replace again after the paste, is marked so clipboard managers
+    /// don't keep every dictation. Text that stays on the clipboard isn't.
+    static func write(_ text: String, to pasteboard: NSPasteboard, isTemporary: Bool) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        if isTemporary { pasteboard.setData(Data(), forType: transientType) }
     }
 
     private static func snapshotPasteboard(_ pasteboard: NSPasteboard) async -> [NSPasteboardItem]? {
