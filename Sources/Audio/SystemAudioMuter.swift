@@ -20,9 +20,25 @@ private let logger = Logger(subsystem: "ai.sophiie.whispur", category: "SystemAu
 /// as settable are captured and restored.
 @MainActor
 final class SystemAudioMuter {
-    private struct ChannelLevel {
+    struct ChannelLevel: Equatable {
         let element: UInt32
         let previousVolume: Float32
+    }
+
+    /// The CoreAudio calls ducking makes. Injectable for tests.
+    struct Hardware {
+        var defaultOutputDevice: @MainActor () -> AudioDeviceID?
+        var settableVolumes: @MainActor (AudioDeviceID) -> [ChannelLevel]
+        var setVolume: @MainActor (_ device: AudioDeviceID, _ element: UInt32, _ volume: Float32) -> Bool
+        /// False once the device is unplugged or powered off.
+        var isConnected: @MainActor (AudioDeviceID) -> Bool
+
+        static let system = Hardware(
+            defaultOutputDevice: { SystemAudioMuter.defaultOutputDevice() },
+            settableVolumes: { SystemAudioMuter.settableVolumeElements(deviceID: $0) },
+            setVolume: { SystemAudioMuter.setChannelVolume(deviceID: $0, element: $1, volume: $2) },
+            isConnected: { SystemAudioMuter.isAlive(deviceID: $0) }
+        )
     }
 
     private struct SavedState {
@@ -31,6 +47,11 @@ final class SystemAudioMuter {
     }
 
     private var saved: SavedState?
+    private let hardware: Hardware
+
+    init(hardware: Hardware = .system) {
+        self.hardware = hardware
+    }
 
     var isActive: Bool { saved != nil }
 
@@ -45,12 +66,12 @@ final class SystemAudioMuter {
             return
         }
 
-        guard let deviceID = Self.defaultOutputDevice() else {
+        guard let deviceID = hardware.defaultOutputDevice() else {
             logger.warning("No default output device found; skipping mute")
             return
         }
 
-        let channels = Self.settableVolumeElements(deviceID: deviceID)
+        let channels = hardware.settableVolumes(deviceID)
         guard !channels.isEmpty else {
             logger.warning("Output device exposes no settable volume control; skipping mute")
             return
@@ -59,7 +80,7 @@ final class SystemAudioMuter {
         let factor = Float32(1 - Double(clamped) / 100.0)
         for entry in channels {
             let target = max(0, entry.previousVolume * factor)
-            Self.setChannelVolume(deviceID: deviceID, element: entry.element, volume: target)
+            _ = hardware.setVolume(deviceID, entry.element, target)
         }
         saved = SavedState(deviceID: deviceID, channels: channels)
         logger.info("Ducked system output by \(clamped, privacy: .public)% across \(channels.count, privacy: .public) element(s)")
@@ -72,25 +93,26 @@ final class SystemAudioMuter {
 
         var anyFailed = false
         for entry in state.channels {
-            if !Self.setChannelVolume(
-                deviceID: state.deviceID,
-                element: entry.element,
-                volume: entry.previousVolume
-            ) {
+            if !hardware.setVolume(state.deviceID, entry.element, entry.previousVolume) {
                 anyFailed = true
             }
         }
 
-        // Only drop the saved state if every write succeeded; otherwise a
-        // later retry (e.g. after the user reconnects a flaky AirPlay sink)
-        // can still recover. The pipeline cleanup paths each call restore,
-        // so a subsequent recording's stop will naturally retry.
-        if anyFailed {
+        // A write that fails on a connected device keeps the saved state: the
+        // pipeline's cleanup paths each call restore, so a later one retries.
+        // A disconnected device never returns under the same id, so a retry
+        // could not succeed, and keeping its state would stop `mute()` from
+        // ducking again until the app restarted.
+        if anyFailed, hardware.isConnected(state.deviceID) {
             logger.warning("Some volume writes failed during restore; keeping saved state for retry")
             return
         }
         saved = nil
-        logger.info("Restored system output volumes")
+        if anyFailed {
+            logger.warning("Output device disconnected while ducked; dropping its saved volume")
+        } else {
+            logger.info("Restored system output volumes")
+        }
     }
 
     // MARK: - CoreAudio helpers
@@ -112,6 +134,18 @@ final class SystemAudioMuter {
         )
         guard status == noErr, deviceID != 0 else { return nil }
         return deviceID
+    }
+
+    private static func isAlive(deviceID: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var alive: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &alive)
+        return status == noErr && alive != 0
     }
 
     /// Returns the output elements we'll drive to apply the requested
