@@ -197,8 +197,8 @@ final class TranscriptLearning {
 
     /// Word-level substitutions the user made to the pasted text.
     /// Compares the pasted tokens against the tokens in `fullValueAfter`
-    /// anchored to where the pasted text sits — falls back to diffing the
-    /// full values if we can't localize the paste.
+    /// anchored to where the pasted text sits — falls back to diffing a short
+    /// field in full if we can't localize the paste.
     static func wordSubstitutions(
         pasted: String,
         fullValueBefore: String,
@@ -225,37 +225,45 @@ final class TranscriptLearning {
         if let bestWindow {
             editedTokens = Array(afterTokens[bestWindow])
         } else {
+            // Diffing a whole document against the paste is slow, and its
+            // offsets don't line up with the paste's.
+            guard afterTokens.count <= pastedTokens.count * 2 else { return [] }
             editedTokens = afterTokens
         }
 
         return pairedSubstitutions(original: pastedTokens, edited: editedTokens)
     }
 
+    /// The first stretch of `haystack` sharing the most words with `needle`.
+    /// It is up to 40% longer than the needle, covering typical word-level
+    /// edits. Nil when the haystack is too short, or no stretch shares half
+    /// the needle's words.
     private static func findBestWindow(needle: [String], haystack: [String]) -> Range<Int>? {
         guard !needle.isEmpty, !haystack.isEmpty else { return nil }
-        // Allow the window to grow/shrink by up to 40% vs the needle length,
-        // covering typical word-level edits.
         let baseLen = needle.count
         let minLen = max(1, Int(Double(baseLen) * 0.6))
-        let maxLen = min(haystack.count, Int(Double(baseLen) * 1.4) + 1)
+        let length = min(haystack.count, Int(Double(baseLen) * 1.4) + 1)
+        guard length >= minLen else { return nil }
         let needleSet = Set(needle)
 
-        var best: Range<Int>?
+        // Only the longest window needs scoring: a shorter one lies inside a
+        // window of this length, so it can't share more words. One running
+        // count keeps this linear in the field's size, which matters because
+        // it runs on the main thread and the field can be a whole document.
+        var score = 0
         var bestScore = 0
-        for len in stride(from: maxLen, through: minLen, by: -1) {
-            if len > haystack.count { continue }
-            for start in 0...(haystack.count - len) {
-                let window = haystack[start ..< (start + len)]
-                let score = window.filter { needleSet.contains($0) }.count
-                if score > bestScore {
-                    bestScore = score
-                    best = start ..< (start + len)
-                }
+        var bestStart = 0
+        for end in haystack.indices {
+            if needleSet.contains(haystack[end]) { score += 1 }
+            if end >= length, needleSet.contains(haystack[end - length]) { score -= 1 }
+            if end >= length - 1, score > bestScore {
+                bestScore = score
+                bestStart = end - length + 1
             }
         }
         // Require at least half the needle words to match somewhere in the
         // window; otherwise we're not looking at an edit of the paste.
-        return bestScore >= max(1, baseLen / 2) ? best : nil
+        return bestScore >= max(1, baseLen / 2) ? bestStart ..< bestStart + length : nil
     }
 
     /// Emit `(removed, inserted)` pairs where a remove and an insert land

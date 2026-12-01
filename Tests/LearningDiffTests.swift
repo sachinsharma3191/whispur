@@ -1,0 +1,38 @@
+import XCTest
+@testable import Whispur
+
+/// "Learn from my edits" compares a paste with the whole field it went into,
+/// which can be a long document, on the main thread.
+@MainActor
+final class LearningDiffTests: XCTestCase {
+    /// `count` distinct words that appear in no pasted text.
+    private func filler(_ count: Int) -> [String] { (0..<count).map { "filler\($0)" } }
+
+    private func pairs(pasted: [String], field: [String]) -> [String] {
+        TranscriptLearning.wordSubstitutions(
+            pasted: pasted.joined(separator: " "),
+            fullValueBefore: "",
+            fullValueAfter: field.joined(separator: " ")
+        ).map { "\($0.from)>\($0.to)" }
+    }
+
+    func testALongDocumentIsComparedQuickly() {
+        let pasted = (0..<150).map { "word\($0)" }
+        var edited = pasted
+        edited[70] = "Sophiie"
+        let started = Date()
+        XCTAssertEqual(pairs(pasted: pasted, field: edited + filler(30_000)), ["word70>Sophiie"])
+        // Generous for a slow CI machine: this took many seconds when every
+        // window length was rescored from scratch.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    func testAPasteThatCannotBeFoundInALongDocumentSuggestsNothing() {
+        let pasted = (0..<150).map { "word\($0)" }
+        var field = filler(30_000)
+        for (index, word) in pasted.enumerated() { field[index * 200] = word }
+        let started = Date()
+        XCTAssertEqual(pairs(pasted: pasted, field: field), [])
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+}
