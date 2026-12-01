@@ -197,23 +197,20 @@ final class TranscriptLearning {
 
     /// Word-level substitutions the user made to the pasted text.
     /// Compares the pasted tokens against the tokens in `fullValueAfter`
-    /// anchored to where the pasted text sits — falls back to diffing a short
-    /// field in full if we can't localize the paste.
+    /// anchored to where the pasted text sits in `fullValueBefore`. Without
+    /// that anchor it takes the best-matching stretch of the field, or diffs a
+    /// short field in full.
     static func wordSubstitutions(
         pasted: String,
         fullValueBefore: String,
         fullValueAfter: String
     ) -> [(from: String, to: String)] {
-        // Try to localize by finding the pasted text's bounds in the
-        // before-snapshot, then compare against the same slice in the
-        // after-snapshot. If the slice boundaries shifted, diff ranges.
         let pastedTokens = tokenize(pasted)
         guard !pastedTokens.isEmpty else { return [] }
 
-        // Heuristic: diff pastedTokens against every window of the same
-        // approximate size in the after-value, pick the window with the
-        // most overlap, then emit paired substitutions from that window's
-        // diff. Simple and works for typical edits.
+        // `pairedSubstitutions` compares words by position, so the compared
+        // stretch has to start where the paste does. Simple and works for
+        // typical edits.
         let afterTokens = tokenize(fullValueAfter)
         guard !afterTokens.isEmpty else { return [] }
 
@@ -223,7 +220,12 @@ final class TranscriptLearning {
         )
         let editedTokens: [String]
         if let bestWindow {
-            editedTokens = Array(afterTokens[bestWindow])
+            let start = pasteStart(
+                pasted: pastedTokens,
+                before: tokenize(fullValueBefore),
+                after: afterTokens
+            ) ?? bestWindow.lowerBound
+            editedTokens = Array(afterTokens[start ..< min(afterTokens.count, start + bestWindow.count)])
         } else {
             // Diffing a whole document against the paste is slow, and its
             // offsets don't line up with the paste's.
@@ -232,6 +234,20 @@ final class TranscriptLearning {
         }
 
         return pairedSubstitutions(original: pastedTokens, edited: editedTokens)
+    }
+
+    /// The word index where the paste begins in the field, when the snapshot
+    /// taken after pasting holds it and the words ahead of it are unchanged.
+    /// The best-matching stretch can start ahead of the paste, which would
+    /// shift every position. The last occurrence wins: text is usually added
+    /// after what is already there.
+    private static func pasteStart(pasted: [String], before: [String], after: [String]) -> Int? {
+        guard before.count >= pasted.count else { return nil }
+        let start = (0 ... before.count - pasted.count).reversed().first {
+            before[$0 ..< $0 + pasted.count].elementsEqual(pasted)
+        }
+        guard let start, start < after.count, after.prefix(start).elementsEqual(before.prefix(start)) else { return nil }
+        return start
     }
 
     /// The first stretch of `haystack` sharing the most words with `needle`.

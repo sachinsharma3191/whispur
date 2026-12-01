@@ -27,6 +27,37 @@ final class LearningDiffTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
     }
 
+    /// What learning reports when `pasted` went between `lead` and `tail`
+    /// and the user then changed it to `edited`.
+    private func corrections(_ pasted: String, _ edited: String, lead: String = "", tail: String = "") -> [String] {
+        func field(_ middle: String) -> String { [lead, middle, tail].filter { !$0.isEmpty }.joined(separator: " ") }
+        return TranscriptLearning.wordSubstitutions(
+            pasted: pasted,
+            fullValueBefore: field(pasted),
+            fullValueAfter: field(edited)
+        ).map { "\($0.from)>\($0.to)" }
+    }
+
+    func testACorrectionIsFoundWithTextAroundThePaste() {
+        let pasted = "please send the numbers to Sophie before Friday"
+        let edited = "please send the numbers to Sophiie before Friday"
+        for (lead, tail) in [("", ""), ("", "Thanks again."), ("Hi", ""),
+                             ("Hi team, hope you are well.", "Thanks again for all of your help.")] {
+            XCTAssertEqual(corrections(pasted, edited, lead: lead, tail: tail), ["Sophie>Sophiie"],
+                           "Lead: \(lead), tail: \(tail)")
+        }
+    }
+
+    func testCorrectingTheFirstOrLastWordIsFound() {
+        let lead = "Hi team, hope you are well."
+        XCTAssertEqual(corrections("Sophie sent the numbers", "Sophiie sent the numbers", lead: lead), ["Sophie>Sophiie"])
+        XCTAssertEqual(corrections("send the numbers to Sophie", "send the numbers to Sophiie", lead: lead), ["Sophie>Sophiie"])
+    }
+
+    func testDeletingTheFirstWordSuggestsNothing() {
+        XCTAssertEqual(corrections("really please send it", "please send it", lead: "Hi there."), [])
+    }
+
     func testAPasteThatCannotBeFoundInALongDocumentSuggestsNothing() {
         let pasted = (0..<150).map { "word\($0)" }
         var field = filler(30_000)
